@@ -19,6 +19,7 @@ import urllib.error
 from datetime import datetime
 
 from history_db import HistoryDB
+from props import get_bool_prop
 
 RELAY_URL = "https://push.domio-smart-home.app"
 APP_TOKEN_VARIABLE = "domio_app_token"
@@ -360,7 +361,7 @@ class Plugin(indigo.PluginBase):
     def sendPushNotification(self, action):
         title = action.props.get("title", "Domio")
         body = action.props.get("body", "")
-        play_sound = action.props.get("playSound", "true") == "true"
+        play_sound = get_bool_prop(action.props, "playSound", True, self.logger)
         target_device = action.props.get("targetDevice", "all")
 
         if not body:
