@@ -9,6 +9,7 @@ Combines two features for the Domio iOS app:
    SQL Logger database via HTTP endpoints for in-app charts.
 """
 
+import html
 import indigo
 import json
 import os
@@ -615,7 +616,7 @@ class Plugin(indigo.PluginBase):
             r'<meta\s+name="indigo-page-(\w+)"\s+content="([^"]*)"',
             head_content, re.IGNORECASE,
         ):
-            meta[match.group(1)] = match.group(2)
+            meta[match.group(1)] = html.unescape(match.group(2))
         return meta
 
     # ═══════════════════════════════════════════════════
