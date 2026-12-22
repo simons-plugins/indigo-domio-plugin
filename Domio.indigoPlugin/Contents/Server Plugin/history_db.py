@@ -58,6 +58,25 @@ def _local_walltime_epoch_to_utc(epoch_as_if_utc):
     return int(wall.timestamp())
 
 
+def _to_float(value_raw):
+    """Convert a raw column value to float; None for NULL/empty.
+
+    Handles booleans (PG returns 't'/'f' strings via psql). Raises ValueError
+    for a non-numeric string."""
+    if isinstance(value_raw, bool):
+        return 1.0 if value_raw else 0.0
+    if isinstance(value_raw, str):
+        if value_raw.lower() in ("t", "true"):
+            return 1.0
+        if value_raw.lower() in ("f", "false"):
+            return 0.0
+        if value_raw == "":
+            return None
+    if value_raw is None:
+        return None
+    return float(value_raw)
+
+
 class HistoryDB:
     """Read-only access to Indigo SQL Logger database."""
 
@@ -259,6 +278,18 @@ class HistoryDB:
                 # Numeric data with bucketing
                 points = self._query_bucketed(table_name, column, start_ts, bucket_seconds)
 
+            # SQL Logger only writes on change, so the value in force at the
+            # window start may predate it. A failed lookup is reported via
+            # "before_error", never collapsed into "no earlier value" (null).
+            extra = {}
+            try:
+                before = self._query_before(table_name, column, start_ts, col_type, bucket_seconds)
+            except Exception as e:
+                self.logger.error(
+                    f"Error querying value before window for device {device_id}, column {column}: {e}")
+                before = None
+                extra["before_error"] = str(e)
+
             if not points:
                 return {
                     "points": [],
@@ -266,6 +297,8 @@ class HistoryDB:
                     "max": None,
                     "current": None,
                     "type": col_type,
+                    "before": before,
+                    **extra,
                 }
 
             values = [p["v"] for p in points if p["v"] is not None]
@@ -275,10 +308,51 @@ class HistoryDB:
                 "max": max(values) if values else None,
                 "current": values[-1] if values else None,
                 "type": col_type,
+                "before": before,
+                **extra,
             }
         except Exception as e:
             self.logger.error(f"Error querying history for device {device_id}, column {column}: {e}")
             raise
+
+    def _query_before(self, table_name, column, start_ts, col_type, bucket_seconds):
+        """Newest non-null value strictly before ``start_ts`` as ``{"t", "v"}``
+        (same epoch correction and value conversion as the window points), or
+        None when there is no earlier row. Raises on a query failure or an
+        unconvertible value: None must only ever mean "no earlier value"."""
+        # ORDER BY id, not ts: SQL Logger tables have no index on ts, so
+        # ts DESC would be a full scan plus sort on every chart request. id is
+        # the primary key and rises with insert order, so this is a backward
+        # primary-key scan that stops at the first row matching the WHERE.
+        if self.db_type == "sqlite":
+            sql = (
+                f'SELECT strftime("%s", ts) as epoch, "{column}" '
+                f'FROM "{table_name}" '
+                f'WHERE ts < ? AND "{column}" IS NOT NULL '
+                f'ORDER BY id DESC LIMIT 1'
+            )
+        else:
+            sql = (
+                f'SELECT EXTRACT(EPOCH FROM ts)::bigint as epoch, "{column}" '
+                f'FROM "{table_name}" '
+                f'WHERE ts < %s AND "{column}" IS NOT NULL '
+                f'ORDER BY id DESC LIMIT 1'
+            )
+        _, rows = self._execute(sql, (start_ts,))
+        if not rows:
+            return None
+        row = rows[0]
+        # _execute_pg's .strip() removes the trailing empty field (a NULL
+        # value) from the last line of psql output, leaving a 1-field row.
+        if len(row) < 2 or row[0] is None or row[0] == "":
+            raise ValueError(f"malformed earlier row {tuple(row)!r}")
+        epoch = _local_walltime_epoch_to_utc(int(row[0]))
+        value = _to_float(row[1])
+        if value is None:
+            raise ValueError(f"empty earlier value in row {tuple(row)!r}")
+        if col_type != "bool" and bucket_seconds is not None:
+            value = round(value, 2)  # same as bucketed window points
+        return {"t": epoch, "v": value}
 
     def _query_raw(self, table_name, column, start_ts):
         """Return raw data points (no aggregation)."""
@@ -306,21 +380,8 @@ class HistoryDB:
             if epoch_raw is None or epoch_raw == "":
                 continue
             epoch = _local_walltime_epoch_to_utc(int(epoch_raw))
-            # Handle booleans (PG returns 't'/'f' strings via psql)
-            if isinstance(value_raw, bool):
-                value = 1.0 if value_raw else 0.0
-            elif isinstance(value_raw, str):
-                if value_raw.lower() in ("t", "true"):
-                    value = 1.0
-                elif value_raw.lower() in ("f", "false"):
-                    value = 0.0
-                elif value_raw == "":
-                    continue
-                else:
-                    value = float(value_raw)
-            elif value_raw is not None:
-                value = float(value_raw)
-            else:
+            value = _to_float(value_raw)
+            if value is None:
                 continue
             points.append({"t": epoch, "v": value})
         return points
