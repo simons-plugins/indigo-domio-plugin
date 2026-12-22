@@ -320,25 +320,30 @@ class HistoryDB:
         (same epoch correction and value conversion as the window points), or
         None when there is no earlier row. Raises on a query failure or an
         unconvertible value: None must only ever mean "no earlier value"."""
+        # ORDER BY id, not ts: SQL Logger tables have no index on ts, so
+        # ts DESC would be a full scan plus sort on every chart request. id is
+        # the primary key and rises with insert order, so this is a backward
+        # primary-key scan that stops at the first row matching the WHERE.
         if self.db_type == "sqlite":
             sql = (
                 f'SELECT strftime("%s", ts) as epoch, "{column}" '
                 f'FROM "{table_name}" '
                 f'WHERE ts < ? AND "{column}" IS NOT NULL '
-                f'ORDER BY ts DESC LIMIT 1'
+                f'ORDER BY id DESC LIMIT 1'
             )
         else:
             sql = (
                 f'SELECT EXTRACT(EPOCH FROM ts)::bigint as epoch, "{column}" '
                 f'FROM "{table_name}" '
                 f'WHERE ts < %s AND "{column}" IS NOT NULL '
-                f'ORDER BY ts DESC LIMIT 1'
+                f'ORDER BY id DESC LIMIT 1'
             )
         _, rows = self._execute(sql, (start_ts,))
         if not rows:
             return None
         row = rows[0]
-        # psql --unaligned trims trailing NULL fields.
+        # _execute_pg's .strip() removes the trailing empty field (a NULL
+        # value) from the last line of psql output, leaving a 1-field row.
         if len(row) < 2 or row[0] is None or row[0] == "":
             raise ValueError(f"malformed earlier row {tuple(row)!r}")
         epoch = _local_walltime_epoch_to_utc(int(row[0]))
