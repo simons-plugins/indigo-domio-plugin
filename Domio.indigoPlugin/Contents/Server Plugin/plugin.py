@@ -714,7 +714,7 @@ class Plugin(indigo.PluginBase):
             result = self.db.query_history(device_id, column, time_range, max_points)
 
             reply["status"] = 200
-            reply["content"] = json.dumps({
+            body = {
                 "success": True,
                 "device_id": device_id,
                 "column": column,
@@ -724,7 +724,11 @@ class Plugin(indigo.PluginBase):
                 "min": result["min"],
                 "max": result["max"],
                 "current": result["current"],
-            })
+                "before": result["before"],
+            }
+            if "before_error" in result:
+                body["before_error"] = result["before_error"]
+            reply["content"] = json.dumps(body)
         except Exception as e:
             self.logger.error(f"History query failed: {e}")
             reply["status"] = 500
